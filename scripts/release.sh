@@ -14,7 +14,9 @@ BUILD_OUTPUT_DIR="$stage" ./build.sh --universal
 bundle="$stage/FJ 采音器.app"
 codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$bundle"
 codesign --verify --strict --all-architectures "$bundle"
-xcrun lipo -verify_arch arm64 x86_64 "$bundle/Contents/MacOS/FJRecorder"
+for arch in arm64 x86_64; do
+    xcrun lipo "$bundle/Contents/MacOS/FJRecorder" -verify_arch "$arch"
+done
 
 /usr/bin/ditto -c -k --keepParent "$bundle" "$stage/submission.zip"
 xcrun notarytool submit "$stage/submission.zip" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json > "$stage/notary.json"

@@ -29,7 +29,7 @@ iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/AppIcon.icns"
 
 binaries=()
 for arch in "${archs[@]}"; do
-    options=(-c release --triple "$arch-apple-macosx")
+    options=(--scratch-path "$PWD/.build/$arch" -c release --triple "$arch-apple-macosx")
     xcrun swift build "${options[@]}" --product FJRecorder
     bin_dir="$(xcrun swift build "${options[@]}" --show-bin-path)"
     binaries+=("$bin_dir/FJRecorder")
@@ -40,6 +40,7 @@ if [[ "${#binaries[@]}" -gt 1 ]]; then
 else
     cp "${binaries[0]}" "$executable"
 fi
+xcrun strip -S "$executable"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 
