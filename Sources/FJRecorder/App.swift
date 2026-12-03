@@ -186,7 +186,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.isReleasedWhenClosed = false
         guard let root = window.contentView else { return }
         let title = titleLabel
-        let hint = label("跟着音乐按 F 和 J。两键可以交替、一起按，也可以一直按住。", size: 13)
+        let hint = label("跟着音乐按 F 和 J。", size: 13)
         hint.textColor = .secondaryLabelColor
         end.textColor = .secondaryLabelColor
         end.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
