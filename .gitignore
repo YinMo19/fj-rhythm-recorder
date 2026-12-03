@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+.swiftpm/
+.build-fj.*/
+dist/
+*.app/
+Recordings/
+user-beat-recording/
+*.ogg
+*.wav
+*.flac
