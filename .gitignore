@@ -7,5 +7,6 @@ dist/
 Recordings/
 user-beat-recording/
 *.ogg
+!Tests/FJRecorderTests/Fixtures/seek-cue.ogg
 *.wav
 *.flac

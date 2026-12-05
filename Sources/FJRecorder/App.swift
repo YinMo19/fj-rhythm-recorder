@@ -74,7 +74,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private let end = label("", size: 16)
     private let chooseSong = NSButton(title: "打开曲目文件夹…", target: nil, action: nil)
     private let clock = label("00:00.000", size: 34)
-    private let progress = NSProgressIndicator()
+    private let timeline = TimelineView()
+    private let rangeStart = label("", size: 12)
+    private let rangeEnd = label("", size: 12)
     private let status = label("", size: 13, weight: .medium)
     private let history = label("", size: 13)
     private let action = NSButton(title: "开始录一遍", target: nil, action: nil)
@@ -103,8 +105,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
-            guard self?.recorder?.capture != nil else { return }
-            self?.refresh()
+            guard let self, let recorder = self.recorder, recorder.capture != nil || recorder.isPreviewing else { return }
+            self.refresh()
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -128,6 +130,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     @objc private func selectSong() {
         guard chooseSong.isEnabled, window.attachedSheet == nil else { return }
+        window.endPreview()
         let panel = NSOpenPanel()
         panel.title = "打开曲目文件夹"
         panel.prompt = "打开曲目"
@@ -142,7 +145,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     }
 
     private func loadFolder(_ url: URL) {
+        window.endPreview()
         if let recorder, !recorder.finish(.manual) { return }
+        window.recorder = nil
         let id = UUID()
         loadID = id
         loadMessage = "正在读取“" + url.lastPathComponent + "”的 base.ogg…"
@@ -159,7 +164,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 switch result {
                 case .success(let next):
                     self.recorder = next
-                    self.window.recorder = next
                     self.songFolder = url
                     self.window.representedURL = url
                     self.titleLabel.setTitle(next.track.title)
@@ -170,32 +174,40 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 case .failure(let error):
                     self.loadMessage = error.localizedDescription
                 }
+                self.window.recorder = self.recorder
                 self.refresh()
             }
         }
     }
 
     private func makeWindow() {
-        let contentSize = NSSize(width: 560, height: 405)
+        let contentSize = NSSize(width: 600, height: 440)
         window = CaptureWindow(contentRect: NSRect(origin: .zero, size: contentSize),
-                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.contentMinSize = contentSize
-        window.contentMaxSize = contentSize
+                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.contentMinSize = NSSize(width: 520, height: 420)
         window.title = "FJ 采音器"
         window.delegate = self
         window.isReleasedWhenClosed = false
         guard let root = window.contentView else { return }
         let title = titleLabel
-        let hint = label("跟着音乐按 F 和 J。", size: 13)
+        let hint = label("按 F / J 录制 · 拖动两端选区 · 按住空格预览，松开返回", size: 13)
         hint.textColor = .secondaryLabelColor
         end.textColor = .secondaryLabelColor
         end.font = .monospacedDigitSystemFont(ofSize: 16, weight: .regular)
         clock.font = .monospacedDigitSystemFont(ofSize: 34, weight: .medium)
-        progress.style = .bar
-        progress.isIndeterminate = false
-        progress.minValue = 0
-        progress.maxValue = 1
-        progress.controlSize = .small
+        timeline.toolTip = "拖动两端手柄调整录制区间。点击时间轴或拖动橙色游标，设置预览位置。"
+        timeline.onChange = { [weak self] marker, time in
+            guard let recorder = self?.recorder else { return }
+            switch marker {
+            case .start: recorder.setRecordingStart(time)
+            case .end: recorder.setRecordingEnd(time)
+            case .playhead: recorder.seekPreview(to: time)
+            }
+        }
+        for endpoint in [rangeStart, rangeEnd] {
+            endpoint.textColor = .secondaryLabelColor
+            endpoint.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        }
         chooseSong.target = self
         chooseSong.action = #selector(selectSong)
         folder.target = self
@@ -215,14 +227,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         history.textColor = .secondaryLabelColor
         let sep = NSBox()
         sep.boxType = .separator
-        for v in [title, hint, clock, end, progress, keys, action, folder, chooseSong, sep, status, history] as [NSView] {
+        for v in [title, hint, clock, end, timeline, rangeStart, rangeEnd, keys, action, folder, chooseSong, sep, status, history] as [NSView] {
             root.addSubview(v)
             v.translatesAutoresizingMaskIntoConstraints = false
         }
         let left = root.leadingAnchor, right = root.trailingAnchor
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: contentSize.width),
-            root.heightAnchor.constraint(equalToConstant: contentSize.height),
             title.topAnchor.constraint(equalTo: root.topAnchor, constant: 25),
             title.leadingAnchor.constraint(equalTo: left, constant: 28),
             title.trailingAnchor.constraint(equalTo: chooseSong.leadingAnchor, constant: -12),
@@ -235,18 +245,23 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             clock.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             end.leadingAnchor.constraint(equalTo: clock.trailingAnchor, constant: 10),
             end.lastBaselineAnchor.constraint(equalTo: clock.lastBaselineAnchor),
-            progress.topAnchor.constraint(equalTo: clock.bottomAnchor, constant: 6),
-            progress.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            progress.trailingAnchor.constraint(equalTo: right, constant: -28),
-            keys.topAnchor.constraint(equalTo: progress.bottomAnchor, constant: 20),
-            keys.leadingAnchor.constraint(equalTo: progress.leadingAnchor),
-            keys.trailingAnchor.constraint(equalTo: progress.trailingAnchor),
-            keys.heightAnchor.constraint(equalToConstant: 70),
+            timeline.topAnchor.constraint(equalTo: clock.bottomAnchor, constant: 4),
+            timeline.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            timeline.trailingAnchor.constraint(equalTo: right, constant: -28),
+            timeline.heightAnchor.constraint(equalToConstant: 40),
+            rangeStart.topAnchor.constraint(equalTo: timeline.bottomAnchor),
+            rangeStart.leadingAnchor.constraint(equalTo: timeline.leadingAnchor),
+            rangeEnd.firstBaselineAnchor.constraint(equalTo: rangeStart.firstBaselineAnchor),
+            rangeEnd.trailingAnchor.constraint(equalTo: timeline.trailingAnchor),
+            keys.topAnchor.constraint(equalTo: rangeStart.bottomAnchor, constant: 16),
+            keys.leadingAnchor.constraint(equalTo: timeline.leadingAnchor),
+            keys.trailingAnchor.constraint(equalTo: timeline.trailingAnchor),
+            keys.heightAnchor.constraint(equalToConstant: 64),
             action.topAnchor.constraint(equalTo: keys.bottomAnchor, constant: 17),
             action.leadingAnchor.constraint(equalTo: keys.leadingAnchor),
             folder.centerYAnchor.constraint(equalTo: action.centerYAnchor),
             folder.trailingAnchor.constraint(equalTo: keys.trailingAnchor),
-            sep.topAnchor.constraint(equalTo: action.bottomAnchor, constant: 16),
+            sep.topAnchor.constraint(greaterThanOrEqualTo: action.bottomAnchor, constant: 16),
             sep.leadingAnchor.constraint(equalTo: keys.leadingAnchor),
             sep.trailingAnchor.constraint(equalTo: keys.trailingAnchor),
             status.topAnchor.constraint(equalTo: sep.bottomAnchor, constant: 12),
@@ -254,32 +269,39 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             status.trailingAnchor.constraint(equalTo: keys.trailingAnchor),
             history.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 4),
             history.leadingAnchor.constraint(equalTo: keys.leadingAnchor),
-            history.trailingAnchor.constraint(equalTo: keys.trailingAnchor)
+            history.trailingAnchor.constraint(equalTo: keys.trailingAnchor),
+            history.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
         ])
     }
 
     private func refresh() {
         let loading = loadID != nil
-        action.isEnabled = recorder != nil && !loading
+        action.isEnabled = recorder != nil && !loading && recorder?.isPreviewing == false
         chooseSong.isEnabled = recorder?.capture == nil && recorder?.pending == nil
         folder.isEnabled = recorder != nil && recorder?.capture == nil && !loading
         guard let r = recorder else {
+            rangeStart.stringValue = "录制起点  --:--.---"
+            rangeEnd.stringValue = "录制终点  --:--.---"
             status.stringValue = loadMessage ?? "请选择含有 base.ogg 的曲目文件夹。"
             status.toolTip = status.stringValue
             return
         }
         end.stringValue = "/  " + clockText(r.duration)
-        progress.maxValue = r.duration
         let t = r.position
         clock.stringValue = clockText(t)
-        progress.doubleValue = max(0, t)
+        timeline.update(duration: r.duration, range: r.recordingRange, position: t, isEditable: !loading && r.canEditTimeline)
+        rangeStart.stringValue = "录制起点  " + clockText(r.recordingRange.lowerBound)
+        rangeEnd.stringValue = "录制终点  " + clockText(r.recordingRange.upperBound)
         f.update(durationMs: r.capture?.held[.f].map { t * 1000 - $0 })
         j.update(durationMs: r.capture?.held[.j].map { t * 1000 - $0 })
         if r.capture != nil {
-            action.title = t < 0 ? "取消" : "结束并保存"
-            status.stringValue = t < 0 ? String(format: "%.1f 秒后开始", -t) : "录制中 · 已记 \(r.capture?.events.count ?? 0) 个按下或松开事件"
+            let countdown = r.countdownRemaining
+            action.title = countdown > 0 ? "取消" : "结束并保存"
+            status.stringValue = countdown > 0 ? String(format: "%.1f 秒后开始", countdown) : "录制中 · 已记 \(r.capture?.events.count ?? 0) 个按下或松开事件"
         } else {
-            action.title = r.pending != nil ? "重试保存" : (r.takeCount == 0 ? "开始录一遍" : "再录一遍")
+            if r.pending != nil { action.title = "重试保存" }
+            else if r.hasSelectedRange { action.title = r.takeCount == 0 ? "录制选区" : "重录选区" }
+            else { action.title = r.takeCount == 0 ? "开始录一遍" : "再录一遍" }
             status.stringValue = loadMessage ?? r.message
         }
         status.toolTip = status.stringValue
@@ -303,8 +325,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             refresh()
         }
     }
-    @objc private func sleeping() { if recorder?.capture != nil { recorder?.finish(.interrupted) } }
+    @objc private func sleeping() {
+        window.endPreview()
+        if recorder?.capture != nil { recorder?.finish(.interrupted) }
+    }
     func windowDidResignKey(_ notification: Notification) {
+        window.endPreview()
         if recorder?.capture != nil { recorder?.finish(.focusLost) }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool { recorder?.finish(.quit) ?? true }

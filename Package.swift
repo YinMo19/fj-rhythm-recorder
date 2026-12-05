@@ -7,6 +7,6 @@ let package = Package(
     products: [.executable(name: "FJRecorder", targets: ["FJRecorder"])],
     targets: [
         .executableTarget(name: "FJRecorder"),
-        .testTarget(name: "FJRecorderTests", dependencies: ["FJRecorder"])
+        .testTarget(name: "FJRecorderTests", dependencies: ["FJRecorder"], resources: [.copy("Fixtures/seek-cue.ogg")])
     ]
 )

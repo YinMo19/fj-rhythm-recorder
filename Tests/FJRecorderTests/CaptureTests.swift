@@ -37,4 +37,51 @@ final class CaptureTests: XCTestCase {
         let summary = folder.appendingPathComponent("user-beat-recording/参考汇总.json")
         XCTAssertTrue(FileManager.default.fileExists(atPath: summary.path))
     }
+
+    func testRetrySaveAfterRestoringRecordingDirectory() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: folder) }
+        let library = Library(songFolder: folder)
+        let track = Track(title: "Demo", sourceSHA256: "fixture")
+        let take = Capture(track: track, durationMs: 500, zero: 2, deviceStart: 1).finish(.manual, uptime: 2.25)
+        try Data().write(to: library.folder)
+        XCTAssertThrowsError(try library.save(take))
+        try fm.removeItem(at: library.folder)
+        try fm.createDirectory(at: library.folder, withIntermediateDirectories: false)
+        try library.save(take)
+        XCTAssertEqual(try library.load().map(\.id), [take.id])
+    }
+
+    func testSelectedRangeKeepsSongTimestampsAndBoundsCoverage() throws {
+        let track = Track(title: "Demo", sourceSHA256: "fixture")
+        var full = Capture(track: track, durationMs: 4000, zero: 10, deviceStart: 3)
+        for time in [11.0, 12.0, 13.0] {
+            XCTAssertTrue(full.input(.f, edge: .down, uptime: time))
+            XCTAssertTrue(full.input(.f, edge: .up, uptime: time + 0.1))
+        }
+        var segment = Capture(track: track, durationMs: 4000, zero: 10, deviceStart: 4.5, rangeMs: 1500...2500)
+        XCTAssertFalse(segment.input(.f, edge: .down, uptime: 11.49))
+        XCTAssertTrue(segment.input(.f, edge: .down, uptime: 12))
+        XCTAssertFalse(segment.input(.f, edge: .up, uptime: 12.51))
+        let take = segment.finish(.rangeEnd, uptime: segment.endUptime)
+        XCTAssertEqual(take.recordedFromMs, 1500)
+        XCTAssertEqual(take.recordedUntilMs, 2500)
+        XCTAssertEqual(take.songDurationMs, 4000)
+        let press = try XCTUnwrap(take.presses.first)
+        XCTAssertEqual(press.downMs, 2000)
+        XCTAssertEqual(press.observedDurationMs, 500)
+        XCTAssertNil(press.upMs)
+
+        let original = full.finish(.songEnd, uptime: full.endUptime)
+        let encoded = try JSONEncoder().encode(original)
+        var legacyJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacyJSON.removeValue(forKey: "recordedFromMs")
+        let legacy = try JSONDecoder().decode(Take.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+        XCTAssertNil(legacy.recordedFromMs)
+        let reference = Comparison.make(track: track, takes: [legacy, take])
+        XCTAssertEqual(reference.moments.map(\.matchingTakes), [1, 2, 1])
+        XCTAssertEqual(reference.moments.map(\.coveredTakes), [1, 2, 1])
+    }
 }

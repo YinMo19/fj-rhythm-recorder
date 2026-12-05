@@ -2,7 +2,7 @@ import Foundation
 
 enum Pad: String, Codable { case f = "F", j = "J" }
 enum Edge: String, Codable { case down, up }
-enum StopReason: String, Codable { case songEnd, manual, focusLost, quit, interrupted }
+enum StopReason: String, Codable { case songEnd, rangeEnd, manual, focusLost, quit, interrupted }
 
 struct Track: Codable, Equatable {
     var title: String
@@ -35,6 +35,7 @@ struct Take: Codable {
     let songZeroUptimeSeconds: Double
     let deviceStartSeconds: Double
     let stopReason: StopReason
+    let recordedFromMs: Double?
     let recordedUntilMs: Double
     let events: [KeyEvent]
     let presses: [Press]
@@ -47,13 +48,25 @@ struct Capture {
     let durationMs: Double
     let zero: Double
     let deviceStart: Double
+    let rangeMs: ClosedRange<Double>
     private(set) var events: [KeyEvent] = []
     private(set) var held: [Pad: Double] = [:]
 
+    init(track: Track, durationMs: Double, zero: Double, deviceStart: Double, rangeMs: ClosedRange<Double>? = nil) {
+        self.track = track
+        self.durationMs = durationMs
+        self.zero = zero
+        self.deviceStart = deviceStart
+        self.rangeMs = rangeMs ?? 0...durationMs
+    }
+
+    var startUptime: Double { zero + rangeMs.lowerBound / 1000 }
+    var endUptime: Double { zero + rangeMs.upperBound / 1000 }
+
     @discardableResult
     mutating func input(_ key: Pad, edge: Edge, uptime: Double, repeatEvent: Bool = false) -> Bool {
-        let ms = (uptime - zero) * 1000
-        guard !repeatEvent, ms >= 0, ms <= durationMs else { return false }
+        guard !repeatEvent, uptime >= startUptime, uptime <= endUptime else { return false }
+        let ms = songTime(at: uptime)
         switch edge {
         case .down:
             guard held[key] == nil else { return false }
@@ -67,7 +80,7 @@ struct Capture {
     }
 
     func finish(_ reason: StopReason, uptime: Double) -> Take {
-        let end = min(durationMs, max(0, (uptime - zero) * 1000, events.last?.songMs ?? 0))
+        let end = max(songTime(at: uptime), events.last?.songMs ?? rangeMs.lowerBound)
         var pairs: [(Pad, Double, Double?)] = []
         var active: [Pad: Int] = [:]
         for event in events {
@@ -83,7 +96,13 @@ struct Capture {
         }
         return Take(schemaVersion: 1, id: id, startedAt: startedAt, track: track, songDurationMs: durationMs,
                     songZeroUptimeSeconds: zero, deviceStartSeconds: deviceStart, stopReason: reason,
-                    recordedUntilMs: end, events: events, presses: presses)
+                    recordedFromMs: rangeMs.lowerBound, recordedUntilMs: end, events: events, presses: presses)
+    }
+
+    private func songTime(at uptime: Double) -> Double {
+        if uptime <= startUptime { return rangeMs.lowerBound }
+        if uptime >= endUptime { return rangeMs.upperBound }
+        return min(rangeMs.upperBound, max(rangeMs.lowerBound, (uptime - zero) * 1000))
     }
 }
 
@@ -195,7 +214,9 @@ enum Comparison {
         }
         let moments = groups.map { group -> Moment in
             let t = center(group), ids = Set(group.map(\.take))
-            let covered = takes.filter { $0.recordedUntilMs >= t || ids.contains($0.id) }.count
+            let covered = takes.filter {
+                ids.contains($0.id) || (($0.recordedFromMs ?? 0) <= t && t <= $0.recordedUntilMs)
+            }.count
             let single = group.filter { $0.presses.count == 1 }
             let presses = group.flatMap(\.presses)
             return Moment(songMs: t, matchingTakes: ids.count, coveredTakes: covered,
@@ -226,7 +247,8 @@ struct Library {
         let fm = FileManager.default
         do { try fm.createDirectory(at: folder, withIntermediateDirectories: false) }
         catch let error as CocoaError where error.code == .fileWriteFileExists {
-            guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw error }
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else { throw error }
         }
         guard fm.isWritableFile(atPath: folder.path) else { throw CocoaError(.fileWriteNoPermission) }
     }
